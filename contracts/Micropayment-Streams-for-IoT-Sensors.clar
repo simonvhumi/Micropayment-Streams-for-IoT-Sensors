@@ -31,7 +31,8 @@
     end-block: (optional uint),
     total-deposited: uint,
     total-withdrawn: uint,
-    active: bool
+    active: bool,
+    settled: bool
   }
 )
 
@@ -80,7 +81,8 @@
         end-block: (some (+ current-block duration-blocks)),
         total-deposited: total-cost,
         total-withdrawn: u0,
-        active: true
+        active: true,
+        settled: false
       }
     )
     (var-set next-stream-id (+ stream-id u1))
@@ -108,7 +110,8 @@
         end-block: none,
         total-deposited: initial-deposit,
         total-withdrawn: u0,
-        active: true
+        active: true,
+        settled: false
       }
     )
     (var-set next-stream-id (+ stream-id u1))
@@ -199,5 +202,56 @@
         exhausted: (<= remaining u0)
       }))
     ERR-NOT-FOUND
+  )
+)
+
+(define-constant ERR-ALREADY-SETTLED (err u106))
+
+(define-read-only (calculate-settlement (stream-id uint))
+  (match (map-get? streams {stream-id: stream-id})
+    stream-data
+    (let
+      ((current-block stacks-block-height)
+       (blocks-elapsed (- current-block (get start-block stream-data)))
+       (earned-amount (* blocks-elapsed (get rate-per-block stream-data)))
+       (actual-earned (if (> earned-amount (get total-deposited stream-data))
+                          (get total-deposited stream-data)
+                          earned-amount))
+       (refund-amount (- (get total-deposited stream-data) actual-earned)))
+      (ok {
+        earned: actual-earned,
+        refund: refund-amount,
+        sensor-id: (get sensor-id stream-data),
+        subscriber: (get subscriber stream-data)
+      }))
+    ERR-NOT-FOUND
+  )
+)
+
+(define-public (settle-stream (stream-id uint))
+  (let
+    ((stream-data (unwrap! (map-get? streams {stream-id: stream-id}) ERR-NOT-FOUND))
+     (sensor-data (unwrap! (map-get? sensors {sensor-id: (get sensor-id stream-data)}) ERR-NOT-FOUND))
+     (settlement (unwrap! (calculate-settlement stream-id) ERR-NOT-FOUND))
+     (earned (get earned settlement))
+     (refund (get refund settlement))
+     (sensor-owner (get owner sensor-data))
+     (current-balance (default-to u0 (map-get? sensor-balances {sensor-id: (get sensor-id stream-data)}))))
+    (asserts! (not (get settled stream-data)) ERR-ALREADY-SETTLED)
+    (asserts! (or (is-eq tx-sender (get subscriber stream-data)) 
+                  (is-eq tx-sender sensor-owner)) 
+              ERR-UNAUTHORIZED)
+    (map-set sensor-balances 
+      {sensor-id: (get sensor-id stream-data)} 
+      (+ current-balance earned))
+    (if (> refund u0)
+      (try! (as-contract (stx-transfer? refund tx-sender (get subscriber stream-data))))
+      true
+    )
+    (map-set streams
+      {stream-id: stream-id}
+      (merge stream-data {settled: true, active: false})
+    )
+    (ok {earned: earned, refunded: refund})
   )
 )
