@@ -255,3 +255,56 @@
     (ok {earned: earned, refunded: refund})
   )
 )
+
+
+(define-constant ERR-CANNOT-TRANSFER-SETTLED (err u107))
+
+(define-map stream-transfers
+  {stream-id: uint, transfer-index: uint}
+  {
+    from: principal,
+    to: principal,
+    transferred-at: uint
+  }
+)
+
+(define-map stream-transfer-count
+  {stream-id: uint}
+  uint
+)
+
+(define-public (transfer-stream (stream-id uint) (new-owner principal))
+  (let
+    ((stream-data (unwrap! (map-get? streams {stream-id: stream-id}) ERR-NOT-FOUND))
+     (transfer-count (default-to u0 (map-get? stream-transfer-count {stream-id: stream-id})))
+     (current-block stacks-block-height))
+    (asserts! (is-eq (get subscriber stream-data) tx-sender) ERR-UNAUTHORIZED)
+    (asserts! (not (get settled stream-data)) ERR-CANNOT-TRANSFER-SETTLED)
+    (asserts! (not (is-eq tx-sender new-owner)) ERR-UNAUTHORIZED)
+    (map-set streams
+      {stream-id: stream-id}
+      (merge stream-data {subscriber: new-owner})
+    )
+    (map-set stream-transfers
+      {stream-id: stream-id, transfer-index: transfer-count}
+      {
+        from: tx-sender,
+        to: new-owner,
+        transferred-at: current-block
+      }
+    )
+    (map-set stream-transfer-count
+      {stream-id: stream-id}
+      (+ transfer-count u1)
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-transfer-history (stream-id uint) (transfer-index uint))
+  (map-get? stream-transfers {stream-id: stream-id, transfer-index: transfer-index})
+)
+
+(define-read-only (count-transfers (stream-id uint))
+  (default-to u0 (map-get? stream-transfer-count {stream-id: stream-id}))
+)
